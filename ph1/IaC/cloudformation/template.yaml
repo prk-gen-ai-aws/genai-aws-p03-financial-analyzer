@@ -30,6 +30,16 @@ Parameters:
     Default: us.anthropic.claude-haiku-4-5-20251001-v1:0
     Description: Bedrock model ID for analysis generation
 
+  KnowledgeBaseId:
+    Type: String
+    Default: "KXBHWSFTZH"
+    Description: Bedrock Knowledge Base ID (created via CLI after stack deployment)
+
+  DataSourceId:
+    Type: String
+    Default: "NI0IKWGIVN"
+    Description: Bedrock DataSource ID (created via CLI after stack deployment)
+
 Resources:
 
   # ── S3 Bucket — document source for KB ──
@@ -203,7 +213,7 @@ Resources:
       Runtime: python3.12
       Handler: handler.lambda_handler
       Role: !GetAtt LambdaExecutionRole.Arn
-      Timeout: 60
+      Timeout: 300
       MemorySize: 256
       Code:
         ZipFile: |
@@ -217,9 +227,9 @@ Resources:
           S3_BUCKET_NAME: !Ref DocumentsBucket
           SSM_MODEL_PARAM: !Ref BedrockModelParameter
           AWS_REGION_NAME: !Ref AWS::Region
-          KNOWLEDGE_BASE_ID: "PLACEHOLDER"
+          KNOWLEDGE_BASE_ID: !Ref KnowledgeBaseId
           UPLOAD_EXPIRY_SECONDS: "300"
-          DATA_SOURCE_ID: "PLACEHOLDER"
+          DATA_SOURCE_ID: !Ref DataSourceId
       Tags:
         - Key: Project
           Value: !Ref ProjectName
