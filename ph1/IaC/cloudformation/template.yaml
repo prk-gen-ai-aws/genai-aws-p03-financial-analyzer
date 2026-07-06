@@ -1,0 +1,323 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Project 3 Phase 1 - Financial Report Analyzer
+  Infrastructure: S3, S3 Vectors, IAM, Lambda, API Gateway, SSM
+  Note: Bedrock Knowledge Base and DataSource created via CLI post-deployment
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: p03-ph1-fin-anlzr
+    Description: Project identifier used in all resource names
+
+  Environment:
+    Type: String
+    Default: dev
+    Description: Deployment environment
+
+  AccountSuffix:
+    Type: String
+    Default: "5955"
+    Description: Last 4 digits of your AWS account ID
+
+  DeploymentVersion:
+    Type: String
+    Default: "v1"
+    Description: Increment (v2, v3) if recreating stack after destroy
+
+  BedrockModelId:
+    Type: String
+    Default: us.anthropic.claude-haiku-4-5-20251001-v1:0
+    Description: Bedrock model ID for analysis generation
+
+Resources:
+
+  # ── S3 Bucket — document source for KB ──
+  DocumentsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${ProjectName}-${Environment}-docs-${AccountSuffix}-${DeploymentVersion}-cf"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: AutoDeleteOldDocuments
+            Status: Enabled
+            ExpirationInDays: 7
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # ── S3 Vector Bucket — stores vector embeddings ──
+  VectorBucket:
+    Type: AWS::S3Vectors::VectorBucket
+    Properties:
+      VectorBucketName: !Sub "${ProjectName}-${Environment}-vectors-${AccountSuffix}-${DeploymentVersion}-cf"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # ── S3 Vector Index ──
+  VectorIndex:
+    Type: AWS::S3Vectors::Index
+    DependsOn: VectorBucket
+    Properties:
+      VectorBucketName: !Sub "${ProjectName}-${Environment}-vectors-${AccountSuffix}-${DeploymentVersion}-cf"
+      IndexName: !Sub "${ProjectName}-${Environment}-index-cf"
+      DataType: float32
+      Dimension: 1024
+      DistanceMetric: cosine
+
+  # ── SSM Parameter — Bedrock model ID ──
+  BedrockModelParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/prk/genai/${ProjectName}-cf/bedrock-model-id"
+      Type: String
+      Value: !Ref BedrockModelId
+      Description: Bedrock model ID for P03 financial analyzer
+      Tags:
+        Project: !Ref ProjectName
+        Environment: !Ref Environment
+        ManagedBy: CloudFormation
+
+  # ── IAM Role — Bedrock KB service role ──
+  KnowledgeBaseRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-${Environment}-kb-role-cf"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: bedrock.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: !Sub "${ProjectName}-${Environment}-kb-policy-cf"
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: S3DocumentsAccess
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:ListBucket
+                Resource:
+                  - !GetAtt DocumentsBucket.Arn
+                  - !Sub "${DocumentsBucket.Arn}/*"
+              - Sid: S3VectorsAccess
+                Effect: Allow
+                Action:
+                  - s3vectors:*
+                Resource: "*"
+              - Sid: BedrockEmbeddingAccess
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                Resource: "*"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # ── IAM Role — Lambda execution ──
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-${Environment}-lambda-role-cf"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: !Sub "${ProjectName}-${Environment}-lambda-policy-cf"
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: S3DocumentsAccess
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                Resource:
+                  - !GetAtt DocumentsBucket.Arn
+                  - !Sub "${DocumentsBucket.Arn}/*"
+              - Sid: BedrockKBAccess
+                Effect: Allow
+                Action:
+                  - bedrock:RetrieveAndGenerate
+                  - bedrock:Retrieve
+                  - bedrock:InvokeModel
+                  - bedrock-agent:StartIngestionJob
+                  - bedrock-agent:GetIngestionJob
+                  - bedrock-agent:ListIngestionJobs
+                Resource: "*"
+              - Sid: SSMReadAccess
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/prk/genai/*"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # ── Lambda Function — placeholder ──
+  AnalyzerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-${Environment}-handler-cf"
+      Runtime: python3.12
+      Handler: handler.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 60
+      MemorySize: 256
+      Code:
+        ZipFile: |
+          def lambda_handler(event, context):
+              return {
+                  'statusCode': 200,
+                  'body': 'Placeholder - deploy real code after stack creation'
+              }
+      Environment:
+        Variables:
+          S3_BUCKET_NAME: !Ref DocumentsBucket
+          SSM_MODEL_PARAM: !Ref BedrockModelParameter
+          AWS_REGION_NAME: !Ref AWS::Region
+          KNOWLEDGE_BASE_ID: "PLACEHOLDER"
+          DATA_SOURCE_ID: "PLACEHOLDER"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # ── API Gateway ──
+  AnalyzerApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub "${ProjectName}-${Environment}-api-cf"
+      Description: P03 Financial Analyzer API
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+
+  AnalyzeResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref AnalyzerApi
+      ParentId: !GetAtt AnalyzerApi.RootResourceId
+      PathPart: analyze
+
+  AnalyzeMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref AnalyzerApi
+      ResourceId: !Ref AnalyzeResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub
+          - "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations"
+          - LambdaArn: !GetAtt AnalyzerFunction.Arn
+
+  ApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn: AnalyzeMethod
+    Properties:
+      RestApiId: !Ref AnalyzerApi
+
+  ApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      RestApiId: !Ref AnalyzerApi
+      DeploymentId: !Ref ApiDeployment
+      StageName: !Ref Environment
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+
+  LambdaApiGatewayPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt AnalyzerFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${AnalyzerApi}/*/*"
+
+Outputs:
+  ApiGatewayUrl:
+    Description: API Gateway endpoint URL
+    Value: !Sub "https://${AnalyzerApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/analyze"
+
+  S3BucketName:
+    Description: S3 bucket for financial documents
+    Value: !Ref DocumentsBucket
+
+  S3BucketArn:
+    Description: S3 bucket ARN (needed for KB creation)
+    Value: !GetAtt DocumentsBucket.Arn
+
+  VectorBucketName:
+    Description: S3 Vector bucket name
+    Value: !Sub "${ProjectName}-${Environment}-vectors-${AccountSuffix}-${DeploymentVersion}-cf"
+
+  VectorBucketArn:
+    Description: S3 Vector bucket ARN (needed for KB creation)
+    Value: !Sub "arn:aws:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/${ProjectName}-${Environment}-vectors-${AccountSuffix}-${DeploymentVersion}-cf"
+
+  VectorIndexArn:
+    Description: S3 Vector index ARN (needed for KB creation)
+    Value: !Sub "arn:aws:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/${ProjectName}-${Environment}-vectors-${AccountSuffix}-${DeploymentVersion}-cf/index/${ProjectName}-${Environment}-index-cf"
+
+  VectorIndexName:
+    Description: S3 Vector index name
+    Value: !Sub "${ProjectName}-${Environment}-index-cf"
+
+  KnowledgeBaseRoleArn:
+    Description: IAM Role ARN for Bedrock KB (needed for KB creation)
+    Value: !GetAtt KnowledgeBaseRole.Arn
+
+  LambdaFunctionName:
+    Description: Lambda function name
+    Value: !Ref AnalyzerFunction
