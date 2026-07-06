@@ -168,6 +168,7 @@ Resources:
                   - s3:GetObject
                   - s3:DeleteObject
                   - s3:ListBucket
+                  - s3:GeneratePresignedUrl
                 Resource:
                   - !GetAtt DocumentsBucket.Arn
                   - !Sub "${DocumentsBucket.Arn}/*"
@@ -217,6 +218,7 @@ Resources:
           SSM_MODEL_PARAM: !Ref BedrockModelParameter
           AWS_REGION_NAME: !Ref AWS::Region
           KNOWLEDGE_BASE_ID: "PLACEHOLDER"
+          UPLOAD_EXPIRY_SECONDS: "300"
           DATA_SOURCE_ID: "PLACEHOLDER"
       Tags:
         - Key: Project
@@ -259,6 +261,28 @@ Resources:
           - "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations"
           - LambdaArn: !GetAtt AnalyzerFunction.Arn
 
+  # ── /upload resource — generates presigned URL for direct S3 upload ──
+  UploadResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref AnalyzerApi
+      ParentId: !GetAtt AnalyzerApi.RootResourceId
+      PathPart: upload
+
+  UploadMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref AnalyzerApi
+      ResourceId: !Ref UploadResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub
+          - "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations"
+          - LambdaArn: !GetAtt AnalyzerFunction.Arn
+
   ApiDeployment:
     Type: AWS::ApiGateway::Deployment
     DependsOn: AnalyzeMethod
@@ -287,8 +311,12 @@ Resources:
 
 Outputs:
   ApiGatewayUrl:
-    Description: API Gateway endpoint URL
+    Description: API Gateway analyze endpoint URL
     Value: !Sub "https://${AnalyzerApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/analyze"
+
+  UploadUrl:
+    Description: API Gateway upload endpoint URL
+    Value: !Sub "https://${AnalyzerApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/upload"
 
   S3BucketName:
     Description: S3 bucket for financial documents
