@@ -188,9 +188,11 @@ Resources:
                   - bedrock:RetrieveAndGenerate
                   - bedrock:Retrieve
                   - bedrock:InvokeModel
-                  - bedrock-agent:StartIngestionJob
-                  - bedrock-agent:GetIngestionJob
-                  - bedrock-agent:ListIngestionJobs
+                  - bedrock:StartIngestionJob
+                  - bedrock:GetIngestionJob
+                  - bedrock:ListIngestionJobs
+                  - bedrock:GetInferenceProfile
+                  - bedrock:ListInferenceProfiles
                 Resource: "*"
               - Sid: SSMReadAccess
                 Effect: Allow

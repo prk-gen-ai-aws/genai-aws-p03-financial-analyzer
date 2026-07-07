@@ -1,7 +1,8 @@
 """
 Project 3 — Financial Report Analyzer
-Lambda Handler — presigned URL generation + KB ingestion + RAG analysis
-Single Lambda, action-based routing
+Lambda Handler v2 — two-step RAG approach
+Step 1: retrieve_and_generate() — natural language questions
+Step 2: invoke_model() — format response as structured JSON
 """
 
 import json
@@ -9,96 +10,129 @@ import os
 import time
 import uuid
 import boto3
-from datetime import datetime, timezone
 
 # ── AWS clients ──
 region = os.environ.get('AWS_REGION_NAME', 'us-east-1')
 s3_client = boto3.client('s3', region_name=region)
 bedrock_agent = boto3.client('bedrock-agent', region_name=region)
 bedrock_runtime = boto3.client('bedrock-agent-runtime', region_name=region)
+bedrock_model = boto3.client('bedrock-runtime', region_name=region)
 ssm_client = boto3.client('ssm', region_name=region)
+sts_client = boto3.client('sts', region_name=region)
 
 # ── Environment variables ──
-S3_BUCKET_NAME     = os.environ.get('S3_BUCKET_NAME')
-KNOWLEDGE_BASE_ID  = os.environ.get('KNOWLEDGE_BASE_ID')
-DATA_SOURCE_ID     = os.environ.get('DATA_SOURCE_ID')
-SSM_MODEL_PARAM    = os.environ.get('SSM_MODEL_PARAM')
-UPLOAD_EXPIRY      = int(os.environ.get('UPLOAD_EXPIRY_SECONDS', '300'))
+S3_BUCKET_NAME    = os.environ.get('S3_BUCKET_NAME')
+KNOWLEDGE_BASE_ID = os.environ.get('KNOWLEDGE_BASE_ID')
+DATA_SOURCE_ID    = os.environ.get('DATA_SOURCE_ID')
+SSM_MODEL_PARAM   = os.environ.get('SSM_MODEL_PARAM')
+UPLOAD_EXPIRY     = int(os.environ.get('UPLOAD_EXPIRY_SECONDS', '300'))
 
-# ── Template prompts ──
-TEMPLATES = {
-    'earnings_summary': """
-You are a financial analyst. Analyze this financial document and provide a structured response.
-Return ONLY a valid JSON object with this exact structure:
-{
+# ── Template questions ──
+TEMPLATE_QUESTIONS = {
+    'earnings_summary': [
+        "What is the total revenue or net sales for the most recent period?",
+        "What is the gross margin percentage?",
+        "What is the net income and earnings per share?",
+        "What is the free cash flow?",
+        "What did management highlight in their commentary or letter to shareholders?",
+        "What is the guidance or outlook for the next period?"
+    ],
+    'risk_factors': [
+        "What are the main risk factors disclosed in this document?",
+        "What are the most significant business risks mentioned?",
+        "Are there any new or emerging risks highlighted?"
+    ],
+    'segment_performance': [
+        "What are the revenue figures broken down by business segment or product category?",
+        "Which business segment had the highest revenue growth?",
+        "What is the geographic revenue breakdown by region?"
+    ]
+}
+
+# ── JSON formatting prompts ──
+FORMAT_PROMPTS = {
+    'earnings_summary': """Based on the following financial information extracted from a document, 
+create a JSON object. Return ONLY the JSON, no other text.
+
+Financial information:
+{content}
+
+Required JSON structure:
+{{
     "template": "earnings_summary",
     "company": "company name or Unknown",
     "period": "reporting period or Unknown",
     "key_metrics": [
-        {"name": "Revenue", "value": "value with units", "change": "YoY change or N/A"},
-        {"name": "Gross Margin", "value": "percentage", "change": "YoY change or N/A"},
-        {"name": "Net Income", "value": "value with units", "change": "YoY change or N/A"},
-        {"name": "EPS", "value": "value", "change": "YoY change or N/A"},
-        {"name": "Free Cash Flow", "value": "value with units", "change": "YoY change or N/A"}
+        {{"name": "Revenue", "value": "value", "change": "YoY change or N/A"}},
+        {{"name": "Gross Margin", "value": "percentage", "change": "N/A"}},
+        {{"name": "Net Income", "value": "value", "change": "N/A"}},
+        {{"name": "EPS", "value": "value", "change": "N/A"}},
+        {{"name": "Free Cash Flow", "value": "value", "change": "N/A"}}
     ],
-    "management_commentary": "2-3 sentences on what management highlighted",
-    "guidance": "next period guidance if available or Not provided",
-    "summary": "3-4 sentence executive summary of the earnings"
-}
-Return only the JSON object, no other text.
-""",
-    'risk_factors': """
-You are a financial analyst. Analyze the risk factors in this financial document.
-Return ONLY a valid JSON object with this exact structure:
-{
+    "management_commentary": "key points from management",
+    "guidance": "next period guidance or Not provided",
+    "summary": "2-3 sentence summary"
+}}""",
+
+    'risk_factors': """Based on the following risk information extracted from a document,
+create a JSON object. Return ONLY the JSON, no other text.
+
+Risk information:
+{content}
+
+Required JSON structure:
+{{
     "template": "risk_factors",
     "company": "company name or Unknown",
     "period": "reporting period or Unknown",
     "risk_factors": [
-        {"category": "risk category", "description": "brief description", "severity": "High|Medium|Low"},
-        {"category": "risk category", "description": "brief description", "severity": "High|Medium|Low"}
+        {{"category": "category", "description": "description", "severity": "High|Medium|Low"}},
+        {{"category": "category", "description": "description", "severity": "High|Medium|Low"}}
     ],
-    "top_risk": "the single most significant risk in one sentence",
-    "summary": "2-3 sentence overview of the risk landscape"
-}
-Return only the JSON object, no other text.
-""",
-    'segment_performance': """
-You are a financial analyst. Analyze the business segment performance in this financial document.
-Return ONLY a valid JSON object with this exact structure:
-{
+    "top_risk": "most significant risk in one sentence",
+    "summary": "2-3 sentence overview"
+}}""",
+
+    'segment_performance': """Based on the following segment information extracted from a document,
+create a JSON object. Return ONLY the JSON, no other text.
+
+Segment information:
+{content}
+
+Required JSON structure:
+{{
     "template": "segment_performance",
     "company": "company name or Unknown",
     "period": "reporting period or Unknown",
     "segments": [
-        {"name": "segment name", "revenue": "revenue value with units", "growth": "YoY growth percentage", "margin": "margin if available or N/A"},
-        {"name": "segment name", "revenue": "revenue value with units", "growth": "YoY growth percentage", "margin": "margin if available or N/A"}
+        {{"name": "segment", "revenue": "value", "growth": "growth %", "margin": "N/A"}},
+        {{"name": "segment", "revenue": "value", "growth": "growth %", "margin": "N/A"}}
     ],
-    "best_performing": "name of best performing segment",
-    "worst_performing": "name of worst performing segment",
-    "summary": "2-3 sentence overview of segment performance"
-}
-Return only the JSON object, no other text.
-"""
+    "best_performing": "best segment name",
+    "worst_performing": "worst segment name",
+    "summary": "2-3 sentence overview"
+}}"""
 }
 
 
-def get_model_arn() -> str:
-    """Read model ID from SSM and construct model ARN."""
-    t0 = time.time()
+def get_model_id() -> str:
+    """Read model ID from SSM."""
     response = ssm_client.get_parameter(Name=SSM_MODEL_PARAM)
-    model_id = response['Parameter']['Value']
-    print(f"TIMING: SSM read took {time.time()-t0:.2f}s")
+    return response['Parameter']['Value']
+
+
+def get_model_arn(model_id: str) -> str:
+    """Construct correct model ARN for RetrieveAndGenerate."""
+    account_id = sts_client.get_caller_identity()['Account']
+    if model_id.startswith('us.') or model_id.startswith('eu.') or model_id.startswith('ap.'):
+        return f"arn:aws:bedrock:{region}:{account_id}:inference-profile/{model_id}"
     return f"arn:aws:bedrock:{region}::foundation-model/{model_id}"
 
 
 def success_response(body: dict) -> dict:
     return {
         'statusCode': 200,
-        'headers': {
-            'Content-Type': 'application/json',
-            'Access-Control-Allow-Origin': '*'
-        },
+        'headers': {'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*'},
         'body': json.dumps(body)
     }
 
@@ -106,10 +140,7 @@ def success_response(body: dict) -> dict:
 def error_response(status_code: int, message: str) -> dict:
     return {
         'statusCode': status_code,
-        'headers': {
-            'Content-Type': 'application/json',
-            'Access-Control-Allow-Origin': '*'
-        },
+        'headers': {'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*'},
         'body': json.dumps({'error': message})
     }
 
@@ -120,35 +151,20 @@ def handle_upload(body: dict) -> dict:
     try:
         filename = body.get('filename', 'document.pdf')
         content_type = body.get('content_type', 'application/pdf')
-
-        # Generate unique S3 key
         s3_key = f"uploads/{uuid.uuid4()}/{filename}"
-
-        # Generate presigned URL for PUT
         presigned_url = s3_client.generate_presigned_url(
             'put_object',
-            Params={
-                'Bucket': S3_BUCKET_NAME,
-                'Key': s3_key,
-                'ContentType': content_type
-            },
+            Params={'Bucket': S3_BUCKET_NAME, 'Key': s3_key, 'ContentType': content_type},
             ExpiresIn=UPLOAD_EXPIRY
         )
-
-        print(f"TIMING: presigned URL generated in {time.time()-t0:.2f}s")
-        return success_response({
-            'presigned_url': presigned_url,
-            's3_key': s3_key,
-            'expires_in': UPLOAD_EXPIRY
-        })
-
+        print(f"TIMING: presigned URL in {time.time()-t0:.2f}s")
+        return success_response({'presigned_url': presigned_url, 's3_key': s3_key, 'expires_in': UPLOAD_EXPIRY})
     except Exception as e:
-        print(f"Error generating presigned URL: {str(e)}")
         return error_response(500, f"Failed to generate upload URL: {str(e)}")
 
 
 def handle_start_ingestion(body: dict) -> dict:
-    """Start KB ingestion job for uploaded document."""
+    """Start KB ingestion job."""
     t0 = time.time()
     try:
         response = bedrock_agent.start_ingestion_job(
@@ -157,16 +173,9 @@ def handle_start_ingestion(body: dict) -> dict:
         )
         job_id = response['ingestionJob']['ingestionJobId']
         status = response['ingestionJob']['status']
-
         print(f"TIMING: ingestion started in {time.time()-t0:.2f}s, job_id={job_id}")
-        return success_response({
-            'job_id': job_id,
-            'status': status,
-            'message': 'Ingestion job started'
-        })
-
+        return success_response({'job_id': job_id, 'status': status})
     except Exception as e:
-        print(f"Error starting ingestion: {str(e)}")
         return error_response(500, f"Failed to start ingestion: {str(e)}")
 
 
@@ -177,118 +186,123 @@ def handle_check_status(body: dict) -> dict:
         job_id = body.get('job_id')
         if not job_id:
             return error_response(400, 'job_id is required')
-
         response = bedrock_agent.get_ingestion_job(
             knowledgeBaseId=KNOWLEDGE_BASE_ID,
             dataSourceId=DATA_SOURCE_ID,
             ingestionJobId=job_id
         )
         job = response['ingestionJob']
-        status = job['status']
         stats = job.get('statistics', {})
-
-        print(f"TIMING: status check took {time.time()-t0:.2f}s, status={status}")
+        print(f"TIMING: status check in {time.time()-t0:.2f}s, status={job['status']}")
         return success_response({
             'job_id': job_id,
-            'status': status,
+            'status': job['status'],
             'documents_scanned': stats.get('numberOfDocumentsScanned', 0),
             'documents_indexed': stats.get('numberOfNewDocumentsIndexed', 0),
             'documents_failed': stats.get('numberOfDocumentsFailed', 0)
         })
-
     except Exception as e:
-        print(f"Error checking status: {str(e)}")
         return error_response(500, f"Failed to check status: {str(e)}")
 
 
 def handle_generate(body: dict) -> dict:
-    """Run RAG analysis using RetrieveAndGenerate."""
+    """Two-step RAG: retrieve answers then format as JSON."""
     t0 = time.time()
     try:
         template = body.get('template', 'earnings_summary')
-        if template not in TEMPLATES:
+        if template not in TEMPLATE_QUESTIONS:
             return error_response(400, f"Unknown template: {template}")
 
-        prompt = TEMPLATES[template]
-        model_arn = get_model_arn()
+        model_id = get_model_id()
+        model_arn = get_model_arn(model_id)
 
-        print(f"TIMING: calling retrieve_and_generate with template={template}")
-        response = bedrock_runtime.retrieve_and_generate(
-            input={'text': prompt},
-            retrieveAndGenerateConfiguration={
-                'type': 'KNOWLEDGE_BASE',
-                'knowledgeBaseConfiguration': {
-                    'knowledgeBaseId': KNOWLEDGE_BASE_ID,
-                    'modelArn': model_arn,
-                    'retrievalConfiguration': {
-                        'vectorSearchConfiguration': {
-                            'numberOfResults': 10
+        # Step 1: Ask natural language questions via retrieve_and_generate
+        questions = TEMPLATE_QUESTIONS[template]
+        answers = []
+        citations = []
+
+        for question in questions:
+            t1 = time.time()
+            response = bedrock_runtime.retrieve_and_generate(
+                input={'text': question},
+                retrieveAndGenerateConfiguration={
+                    'type': 'KNOWLEDGE_BASE',
+                    'knowledgeBaseConfiguration': {
+                        'knowledgeBaseId': KNOWLEDGE_BASE_ID,
+                        'modelArn': model_arn,
+                        'retrievalConfiguration': {
+                            'vectorSearchConfiguration': {'numberOfResults': 5}
                         }
                     }
                 }
-            }
+            )
+            answer = response['output']['text']
+            answers.append(f"Q: {question}\nA: {answer}")
+            print(f"TIMING: question answered in {time.time()-t1:.2f}s")
+
+            # Collect citations
+            for citation in response.get('citations', []):
+                for ref in citation.get('retrievedReferences', []):
+                    citations.append({
+                        'text': ref.get('content', {}).get('text', '')[:150],
+                        'source': ref.get('location', {}).get('s3Location', {}).get('uri', '')
+                    })
+
+        combined = "\n\n".join(answers)
+        print(f"TIMING: all questions answered in {time.time()-t0:.2f}s")
+
+        # Step 2: Format as structured JSON via invoke_model
+        t2 = time.time()
+        format_prompt = FORMAT_PROMPTS[template].format(content=combined)
+        format_response = bedrock_model.invoke_model(
+            modelId=model_id,
+            body=json.dumps({
+                "anthropic_version": "bedrock-2023-05-31",
+                "max_tokens": 2000,
+                "temperature": 0.1,
+                "messages": [{"role": "user", "content": format_prompt}]
+            }),
+            contentType='application/json',
+            accept='application/json'
         )
+        raw_json = json.loads(format_response['body'].read())['content'][0]['text']
+        print(f"TIMING: JSON formatting in {time.time()-t2:.2f}s")
 
-        raw_text = response['output']['text']
-        print(f"TIMING: retrieve_and_generate took {time.time()-t0:.2f}s")
-
-        # Parse JSON response
+        # Parse JSON
         try:
-            # Clean response — remove markdown code blocks if present
-            clean_text = raw_text.strip()
-            if clean_text.startswith('```'):
-                clean_text = clean_text.split('```')[1]
-                if clean_text.startswith('json'):
-                    clean_text = clean_text[4:]
-            analysis = json.loads(clean_text.strip())
+            clean = raw_json.strip()
+            if clean.startswith('```'):
+                clean = clean.split('```')[1]
+                if clean.startswith('json'):
+                    clean = clean[4:]
+            analysis = json.loads(clean.strip())
         except json.JSONDecodeError:
-            print(f"JSON parse failed — returning raw text")
-            analysis = {
-                'template': template,
-                'raw_text': raw_text,
-                'parse_error': True
-            }
+            analysis = {'template': template, 'raw_text': raw_json, 'parse_error': True}
 
-        # Extract citations
-        citations = []
-        for citation in response.get('citations', []):
-            for ref in citation.get('retrievedReferences', []):
-                location = ref.get('location', {})
-                s3_loc = location.get('s3Location', {})
-                citations.append({
-                    'text': ref.get('content', {}).get('text', '')[:200],
-                    'source': s3_loc.get('uri', 'Unknown')
-                })
-
-        print(f"TIMING: total generate took {time.time()-t0:.2f}s")
+        print(f"TIMING: total generate {time.time()-t0:.2f}s")
         return success_response({
             'analysis': analysis,
-            'citations': citations[:5],  # top 5 citations
+            'citations': citations[:5],
             'template': template
         })
 
     except Exception as e:
-        print(f"Error generating analysis: {str(e)}")
+        print(f"Error: {str(e)}")
         return error_response(500, f"Failed to generate analysis: {str(e)}")
 
 
 def lambda_handler(event, context):
-    """Main Lambda entry point — routes by path and action."""
+    """Main entry point — routes by path and action."""
     t0 = time.time()
     try:
         path = event.get('path', '')
         body = json.loads(event.get('body', '{}') or '{}')
-
         print(f"Request: path={path}, action={body.get('action', 'N/A')}")
 
-        # ── /upload endpoint ──
         if path == '/upload':
             return handle_upload(body)
-
-        # ── /analyze endpoint ──
         elif path == '/analyze':
             action = body.get('action')
-
             if action == 'start':
                 return handle_start_ingestion(body)
             elif action == 'status':
@@ -296,14 +310,10 @@ def lambda_handler(event, context):
             elif action == 'generate':
                 return handle_generate(body)
             else:
-                return error_response(400, f"Unknown action: {action}. Use start|status|generate")
-
+                return error_response(400, f"Unknown action: {action}")
         else:
             return error_response(404, f"Unknown path: {path}")
-
     except Exception as e:
-        print(f"Unhandled error: {str(e)}")
         return error_response(500, str(e))
-
     finally:
-        print(f"TIMING: total handler took {time.time()-t0:.2f}s")
+        print(f"TIMING: total handler {time.time()-t0:.2f}s")
