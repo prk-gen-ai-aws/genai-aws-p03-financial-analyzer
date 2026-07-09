@@ -30,6 +30,7 @@ UPLOAD_EXPIRY     = int(os.environ.get('UPLOAD_EXPIRY_SECONDS', '300'))
 # ── Template questions ──
 TEMPLATE_QUESTIONS = {
     'earnings_summary': [
+        "What is the name of the company and the fiscal year or reporting period covered by this document?",
         "What is the total revenue or net sales for the most recent period?",
         "What is the gross margin percentage?",
         "What is the net income and earnings per share?",
@@ -38,11 +39,13 @@ TEMPLATE_QUESTIONS = {
         "What is the guidance or outlook for the next period?"
     ],
     'risk_factors': [
+        "What is the name of the company and the fiscal year or reporting period covered by this document?",
         "What are the main risk factors disclosed in this document?",
         "What are the most significant business risks mentioned?",
         "Are there any new or emerging risks highlighted?"
     ],
     'segment_performance': [
+        "What is the name of the company and the fiscal year or reporting period covered by this document?",
         "What are the revenue figures broken down by business segment or product category?",
         "Which business segment had the highest revenue growth?",
         "What is the geographic revenue breakdown by region?"
