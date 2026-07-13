@@ -283,22 +283,23 @@ if page == "Analyze":
                         if analysis.get('parse_error'):
                             st.write(analysis.get('raw_text', ''))
                         else:
-                            col1, col2 = st.columns(2)
-                            with col1:
-                                st.metric("📈 Best Performing", analysis.get('best_performing', 'N/A'))
-                            with col2:
-                                st.metric("📉 Worst Performing", analysis.get('worst_performing', 'N/A'))
-
-                            segments = analysis.get('segments', [])
+                            segments = analysis.get("segments", [])
                             if segments:
-                                st.markdown("---")
                                 st.markdown("**Revenue by Segment**")
                                 df = pd.DataFrame(segments)
-                                if 'name' in df.columns:
+                                if "name" in df.columns:
                                     st.dataframe(
                                         df.rename(columns={
-                                            'name': 'Segment',
-                                            'revenue': 'Revenue',
+                                            "name": "Segment",
+                                            "revenue": "Revenue",
+                                            "growth": "Growth",
+                                            "margin": "Margin"
+                                        }),
+                                        hide_index=True,
+                                        use_container_width=True
+                                    )
+                            else:
+                                st.info("Segment data not retrieved — try re-analyzing.")
                                             'growth': 'Growth',
                                             'margin': 'Margin'
                                         }),
@@ -417,6 +418,17 @@ elif page == "Architecture":
     else:
         st.info("📐 Architecture diagram: ph1/docs/architecture-ph1.png")
 
+    st.markdown("---")
+    st.markdown("### Known Limitations (ph1)")
+    st.info("""
+**Financial table extraction:** Semantic chunking works well for narrative content but may miss dense numerical tables (Gross Margin, EPS, Net Income, Free Cash Flow).
+
+**Root cause:** PDF financial tables split mid-row during chunking, losing numerical context.
+
+**ph2 fix 1 — Smart Parsing:** Configure DataSource with parsingStrategy: BEDROCK_FOUNDATION_MODEL using Claude Sonnet to pre-process PDF tables before chunking. This extracts numerical data accurately from dense financial tables. Cost: approx USD 2-4 per 10-K ingestion. Reference: docs.aws.amazon.com/bedrock/latest/userguide/kb-chunking.html
+
+**ph2 fix 2 — Hierarchical chunking:** Not applicable — AWS explicitly states hierarchical chunking is not recommended with S3 Vectors. Reference: docs.aws.amazon.com/bedrock/latest/userguide/kb-chunking.html
+    """)
     st.markdown("---")
     st.markdown("### Component breakdown")
 
